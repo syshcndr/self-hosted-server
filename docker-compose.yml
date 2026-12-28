@@ -1,5 +1,6 @@
 services:
   frontend:
+    image: ghcr.io/syshcndr/self-hosted-server-frontend:${IMAGE_TAG:-prod}
     build: ./client
     container_name: frontend${CONTAINER_SUFFIX:-}
     hostname: frontend${CONTAINER_SUFFIX:-}
@@ -17,6 +18,7 @@ services:
           - frontend${CONTAINER_SUFFIX:-}
 
   backend:
+    image: ghcr.io/syshcndr/self-hosted-server-backend:${IMAGE_TAG:-prod}
     build: ./server
     container_name: backend${CONTAINER_SUFFIX:-}
     hostname: backend

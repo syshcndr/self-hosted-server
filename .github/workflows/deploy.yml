@@ -1,4 +1,4 @@
-name: Deploy my-webserver
+name: Build & Deploy my-webserver
 
 on:
   push:
@@ -8,53 +8,149 @@ on:
       - main
   workflow_dispatch:
     inputs:
-      environment:
-        description: Target environment
+      action:
+        description: Action to run
         required: true
-        default: dev
+        default: build-dev
         type: choice
         options:
-          - dev
-          - prod
+          - build-dev
+          - promote-prod
+      image_tag:
+        description: Source image tag to promote/rollback to prod (default: dev)
+        required: false
+        default: dev
+        type: string
+
+permissions:
+  contents: read
+  packages: write
 
 concurrency:
   group: deploy-my-webserver-${{ github.ref_name }}
   cancel-in-progress: false
 
+env:
+  REGISTRY: ghcr.io
+  FRONTEND_IMAGE: ghcr.io/syshcndr/self-hosted-server-frontend
+  BACKEND_IMAGE: ghcr.io/syshcndr/self-hosted-server-backend
+
 jobs:
-  deploy:
+  build-and-deploy-dev:
+    if: (github.event_name == 'push' && github.ref_name == 'dev') || (github.event_name == 'workflow_dispatch' && inputs.action == 'build-dev')
     runs-on: ubuntu-latest
     steps:
-      - name: Determine target environment
-        id: target
+      - uses: actions/checkout@v4
+
+      - name: Compute immutable version tag
+        id: ver
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "env=${{ inputs.environment }}" >> "$GITHUB_OUTPUT"
-          elif [ "${{ github.ref_name }}" = "dev" ]; then
-            echo "env=dev" >> "$GITHUB_OUTPUT"
-          else
-            echo "env=prod" >> "$GITHUB_OUTPUT"
-          fi
+          TAG="v$(date -u +%Y.%m.%d)-${GITHUB_SHA::7}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Building version: ${TAG}"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build & push frontend image (once)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./client
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ env.FRONTEND_IMAGE }}:${{ steps.ver.outputs.tag }}
+            ${{ env.FRONTEND_IMAGE }}:dev
+          cache-from: type=gha,scope=my-webserver-frontend
+          cache-to: type=gha,mode=max,scope=my-webserver-frontend
+
+      - name: Build & push backend image (once)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./server
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ env.BACKEND_IMAGE }}:${{ steps.ver.outputs.tag }}
+            ${{ env.BACKEND_IMAGE }}:dev
+          cache-from: type=gha,scope=my-webserver-backend
+          cache-to: type=gha,mode=max,scope=my-webserver-backend
 
       - name: Install cloudflared
         run: |
           curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /usr/local/bin/cloudflared
           chmod +x /usr/local/bin/cloudflared
 
-      - name: Deploy on Mac mini via Cloudflare Tunnel SSH
+      - name: Deploy versioned image to my-webserver-dev
         env:
           SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
           SSH_HOST: ${{ secrets.SERVER_HOST }}
           SSH_USER: ${{ secrets.SERVER_USER }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEPLOY_TAG: ${{ steps.ver.outputs.tag }}
         run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
-          chmod 600 ~/.ssh/id_deploy
-          ssh \
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s' "$GHCR_TOKEN" | ssh \
             -i ~/.ssh/id_deploy \
             -o StrictHostKeyChecking=accept-new \
             -o BatchMode=yes \
             -o ProxyCommand="cloudflared access ssh --hostname %h" \
             "${SSH_USER}@${SSH_HOST}" \
-            "/Users/suyash/stacks/deploy.sh my-webserver ${{ steps.target.outputs.env }}"
+            "GHCR_TOKEN=\$(cat) /Users/suyash/stacks/deploy.sh my-webserver dev ${DEPLOY_TAG}"
+
+  promote-and-deploy-prod:
+    if: (github.event_name == 'push' && (github.ref_name == 'master' || github.ref_name == 'main')) || (github.event_name == 'workflow_dispatch' && inputs.action == 'promote-prod')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Promote exact tested image to prod (no rebuild)
+        id: promote
+        run: |
+          SRC_TAG="${{ inputs.image_tag || 'dev' }}"
+          PROD_TAG="prod-$(date -u +%Y.%m.%d)-${GITHUB_SHA::7}"
+          echo "Promoting ${SRC_TAG} -> ${PROD_TAG} & prod"
+          docker buildx imagetools create \
+            --tag "${FRONTEND_IMAGE}:prod" \
+            --tag "${FRONTEND_IMAGE}:${PROD_TAG}" \
+            "${FRONTEND_IMAGE}:${SRC_TAG}"
+          docker buildx imagetools create \
+            --tag "${BACKEND_IMAGE}:prod" \
+            --tag "${BACKEND_IMAGE}:${PROD_TAG}" \
+            "${BACKEND_IMAGE}:${SRC_TAG}"
+          echo "tag=${PROD_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Install cloudflared
+        run: |
+          curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o /usr/local/bin/cloudflared
+          chmod +x /usr/local/bin/cloudflared
+
+      - name: Deploy promoted image to my-webserver-prod
+        env:
+          SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          SSH_HOST: ${{ secrets.SERVER_HOST }}
+          SSH_USER: ${{ secrets.SERVER_USER }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEPLOY_TAG: ${{ steps.promote.outputs.tag }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s' "$GHCR_TOKEN" | ssh \
+            -i ~/.ssh/id_deploy \
+            -o StrictHostKeyChecking=accept-new \
+            -o BatchMode=yes \
+            -o ProxyCommand="cloudflared access ssh --hostname %h" \
+            "${SSH_USER}@${SSH_HOST}" \
+            "GHCR_TOKEN=\$(cat) /Users/suyash/stacks/deploy.sh my-webserver prod ${DEPLOY_TAG}"
