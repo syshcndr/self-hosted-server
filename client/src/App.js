@@ -5,7 +5,7 @@ function App() {
   const [message, setMessage] = useState('Loading...');
 
   useEffect(() => {
-    fetch('/api/hello')
+    fetch('/api/greeting')
       .then((res) => res.json())
       .then((data) => setMessage(data.message))
       .catch(() => setMessage('Failed to connect to backend'));
@@ -13,10 +13,10 @@ function App() {
 
   return (
     <div className="App">
-      <h1>👋 Hi!</h1>
+      <h1>👋Hi!</h1>
       <p className="subtitle">Welcome to the server of Suyash Chandra.</p>
       <div className="card">
-        <p>Backend says: <strong>{message}</strong></p>
+        <p>Server: <strong>{message}</strong></p>
       </div>
     </div>
   );

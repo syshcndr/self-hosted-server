@@ -1,51 +1,39 @@
 services:
   frontend:
     build: ./client
-    container_name: frontend
-    hostname: frontend
+    container_name: frontend${CONTAINER_SUFFIX:-}
+    hostname: frontend${CONTAINER_SUFFIX:-}
     ports:
-      - "80:80"
-      - "443:443"
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
     restart: unless-stopped
     depends_on:
       backend:
         condition: service_started
     networks:
+      app-internal:
       tunnel-net:
         aliases:
-          - frontend
+          - frontend${CONTAINER_SUFFIX:-}
 
   backend:
     build: ./server
-    container_name: backend
+    container_name: backend${CONTAINER_SUFFIX:-}
     hostname: backend
     privileged: true
     ports:
-      - "3000:3000"
+      - "${BACKEND_PORT:-3000}:3000"
     restart: unless-stopped
-    env_file:
-      - .env
     volumes:
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
     networks:
-      tunnel-net:
+      app-internal:
         aliases:
           - backend
 
-  cloudflared:
-    image: cloudflare/cloudflared:latest
-    container_name: cloudflare-tunnel
-    restart: unless-stopped
-    command: tunnel --no-autoupdate run
-    environment:
-      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN}
-    networks:
-      - tunnel-net
-    depends_on:
-      frontend:
-        condition: service_started
-
 networks:
-  tunnel-net:
+  app-internal:
     driver: bridge
+  tunnel-net:
+    external: true

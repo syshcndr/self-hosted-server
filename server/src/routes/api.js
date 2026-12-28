@@ -1,7 +1,7 @@
 const { Router } = require('express');
 const router = Router();
 
-router.get('/hello', (req, res) => {
+router.get('/greeting', (req, res) => {
   res.json({ message: 'I Am Alive Master Suyash!' });
 });
 
