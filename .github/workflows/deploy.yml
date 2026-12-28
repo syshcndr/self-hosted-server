@@ -17,7 +17,7 @@ on:
           - build-dev
           - promote-prod
       image_tag:
-        description: Source image tag to promote/rollback to prod (default: dev)
+        description: "Source image tag to promote or rollback to prod (defaults to dev)"
         required: false
         default: dev
         type: string
