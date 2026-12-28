@@ -17,7 +17,7 @@ on:
           - build-dev
           - promote-prod
       image_tag:
-        description: "Source image tag to promote or rollback to prod (defaults to dev)"
+        description: "Version tag to promote or rollback to prod (e.g. v12; leave as dev for latest dev)"
         required: false
         default: dev
         type: string
@@ -42,10 +42,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Compute immutable version tag
+      - name: Compute simple version tag
         id: ver
         run: |
-          TAG="v$(date -u +%Y.%m.%d)-${GITHUB_SHA::7}"
+          TAG="v${{ github.run_number }}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "Building version: ${TAG}"
 
@@ -120,17 +120,14 @@ jobs:
         id: promote
         run: |
           SRC_TAG="${{ inputs.image_tag || 'dev' }}"
-          PROD_TAG="prod-$(date -u +%Y.%m.%d)-${GITHUB_SHA::7}"
-          echo "Promoting ${SRC_TAG} -> ${PROD_TAG} & prod"
-          docker buildx imagetools create \
-            --tag "${FRONTEND_IMAGE}:prod" \
-            --tag "${FRONTEND_IMAGE}:${PROD_TAG}" \
-            "${FRONTEND_IMAGE}:${SRC_TAG}"
-          docker buildx imagetools create \
-            --tag "${BACKEND_IMAGE}:prod" \
-            --tag "${BACKEND_IMAGE}:${PROD_TAG}" \
-            "${BACKEND_IMAGE}:${SRC_TAG}"
-          echo "tag=${PROD_TAG}" >> "$GITHUB_OUTPUT"
+          echo "Promoting ${SRC_TAG} -> prod"
+          docker buildx imagetools create --tag "${FRONTEND_IMAGE}:prod" "${FRONTEND_IMAGE}:${SRC_TAG}"
+          docker buildx imagetools create --tag "${BACKEND_IMAGE}:prod" "${BACKEND_IMAGE}:${SRC_TAG}"
+          if [ "$SRC_TAG" = "dev" ]; then
+            echo "tag=from-dev" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${SRC_TAG}" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Install cloudflared
         run: |
